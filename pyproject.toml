@@ -1,0 +1,19 @@
+[project]
+name = "clovers-agent-market-analysis"
+version = "0.3.0"
+description = ""
+readme = "README.md"
+requires-python = ">=3.12, <4.0.0"
+dependencies = [
+    "clovers-agent>=0.3.0",
+    "akshare",
+    "pandas>=3.0.5",
+    "numpy>=2.5.2",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.uv.sources]
+clovers-agent = { path = "D:/CLOVERS/clovers-agent/clovers-agent", editable = true }

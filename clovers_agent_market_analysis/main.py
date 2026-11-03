@@ -1,4 +1,5 @@
 import time
+import contextlib
 import pandas as pd
 from datetime import datetime
 from clovers_agent import CloversAgent, Turn, Event, AgentTools
@@ -110,7 +111,10 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, name: str, asset_type
         if not news:
             return "信息收集失败"
         news_md.write_text(news, encoding="utf-8")
-    if asset_type == "stock":
+    if asset_type != "stock":
+        file = news_md
+        result = news
+    else:
         stock_info = name
         name, stock_symbol = stock_info.split(" ")
         index_info = await query_security_symbol("symbol", ref_index_symbol, agent.sentence_model)
@@ -120,16 +124,30 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, name: str, asset_type
         else:
             index_info = index_info[0]
             ref_index_symbol = ref_index_symbol.lower()
-        stock_hourly_k = await fetch_quotes_ohlc(symbol=stock_symbol, period="60", adjust="qfq")
-        index_hourly_k = await fetch_quotes_ohlc(symbol=ref_index_symbol, period="60", adjust="qfq")
-        stock_daily_k = resample_ohlc(stock_hourly_k, "D")
-        index_daily_k = resample_ohlc(index_hourly_k, "D")
+        try:
+            stock_hourly_k = await fetch_quotes_ohlc(symbol=stock_symbol, period="60", adjust="qfq")
+        except Exception:
+            logger.exception("获取行情数据失败")
+            return news
+        else:
+            stock_daily_k = resample_ohlc(stock_hourly_k, "D")
         report_md = [f"## {stock_info}"]
         if stock_hourly_k.index[-1] < pd.Timestamp.now().normalize():
-            report_md.append(realtime_ohlc_to_md(await fetch_quotes_ohlc(stock_symbol, "15")))
+            try:
+                stock_realtime_k = await fetch_quotes_ohlc(stock_symbol, "15")
+            except Exception:
+                logger.exception("获取实时行情数据失败")
+            else:
+                report_md.append(realtime_ohlc_to_md(stock_realtime_k))
         report_md.append(historical_ohlc_to_md(stock_hourly_k))
-        report_md.append(f"## 股票相对参考指数（{index_info}）表现")
-        report_md.append(relative_features_md(stock_daily_k, index_daily_k))
+        try:
+            index_hourly_k = await fetch_quotes_ohlc(symbol=ref_index_symbol, period="60", adjust="qfq")
+        except Exception:
+            logger.exception("获取指数行情数据失败")
+        else:
+            index_daily_k = resample_ohlc(index_hourly_k, "D")
+            report_md.append(f"## 股票相对参考指数（{index_info}）表现")
+            report_md.append(relative_features_md(stock_daily_k, index_daily_k))
         report_md.append(news)
         report_md = "\n\n".join(report_md)
         analyze_turn = turn.create_turn()
@@ -138,14 +156,10 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, name: str, asset_type
         analyze_md = await agent.resolve_turn(analyze_turn, event)
         if not analyze_md:
             return report_md
-
         analyze_md_file = WORKSPACE / f"{stock_symbol}.md"
         analyze_md_file.write_text(analyze_md, encoding="utf-8")
         file = analyze_md_file
         result = analyze_md
-    else:
-        file = news_md
-        result = news
     if coro := event.send("file", file):
         await coro
     return result

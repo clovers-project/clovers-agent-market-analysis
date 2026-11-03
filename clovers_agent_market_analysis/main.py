@@ -99,7 +99,7 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, name: str, asset_type
             return "无效的资产类型"
     WORKSPACE.mkdir(parents=True, exist_ok=True)
     news_md = WORKSPACE / f"{name}_{asset_type}.md"
-    if news_md.exists() and (time.time() - news_md.stat().st_mtime) < 14400:
+    if news_md.exists() and (time.time() - news_md.stat().st_mtime) < 28800:
         news = news_md.read_text(encoding="utf-8")
     else:
         news_turn = turn.create_turn()

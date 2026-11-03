@@ -5,7 +5,7 @@ description = ""
 readme = "README.md"
 requires-python = ">=3.12, <4.0.0"
 dependencies = [
-    "clovers-agent>=0.3.0",
+    "clovers-agent>=0.3.5",
     "akshare",
     "pandas>=3.0.5",
     "numpy>=2.5.2",

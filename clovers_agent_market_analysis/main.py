@@ -1,5 +1,4 @@
 import time
-import contextlib
 import pandas as pd
 from datetime import datetime
 from clovers_agent import CloversAgent, Turn, Event, AgentTools
@@ -12,15 +11,18 @@ from .utils import (
     realtime_ohlc_to_md,
     historical_ohlc_to_md,
     relative_features_md,
+)
+from .constants import (
+    MARKET_ANALYSIS,
     STOCK_NEWS_RESEARCH_PROMPT,
     INDEX_NEWS_RESEARCH_PROMPT,
     FUTURES_NEWS_RESEARCH_PROMPT,
     INDUSTRY_NEWS_RESEARCH_PROMPT,
+    NEWS_UPDATE_CONTEXT_PROMPT,
     STOCK_ANALYSIS_PROMPT,
 )
 
 TOOLS = AgentTools()
-MARKET_ANALYSIS = "market_analysis"
 
 
 @TOOLS.create_category(MARKET_ANALYSIS, "个股/指数/期货等相关功能。包含参数计算、实时行情，新闻分析等功能。")
@@ -100,13 +102,17 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, name: str, asset_type
             return "无效的资产类型"
     WORKSPACE.mkdir(parents=True, exist_ok=True)
     news_md = WORKSPACE / f"{name}_{asset_type}.md"
-    if news_md.exists() and (time.time() - news_md.stat().st_mtime) < 28800:
+    news_md_is_file = news_md.is_file()
+    if news_md_is_file and (time.time() - news_md.stat().st_mtime) < 14400:
         news = news_md.read_text(encoding="utf-8")
     else:
         news_turn = turn.create_turn()
         news_turn.create_payload(agent.api("analyze_security"), system_prompt)
         news_turn.payload["tools"] = [agent.tool_manifest["web_search"]]
-        news_turn.input_text(f"请根据{datetime.now().strftime("%Y年%m月%d日")}最新信息，为 {name} 撰写一份详细新闻报告")
+        news_turn.input_text(f"请根据{datetime.now().strftime("%Y年%m月%d日")}最新信息，为 {name} 撰写一份详细新闻报告。")
+        if news_md_is_file:
+            news_turn.input_text(NEWS_UPDATE_CONTEXT_PROMPT)
+            news_turn.input_text(news_md.read_text(encoding="utf-8"))
         news = await agent.resolve_turn(news_turn, event)
         if not news:
             return "信息收集失败"
@@ -127,23 +133,22 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, name: str, asset_type
         try:
             stock_hourly_k = await fetch_quotes_ohlc(symbol=stock_symbol, period="60", adjust="qfq")
         except Exception:
-            logger.exception("获取行情数据失败")
+            logger.error("获取行情数据失败")
             return news
-        else:
-            stock_daily_k = resample_ohlc(stock_hourly_k, "D")
+        stock_daily_k = resample_ohlc(stock_hourly_k, "D")
         report_md = [f"## {stock_info}"]
         if stock_hourly_k.index[-1] < pd.Timestamp.now().normalize():
             try:
                 stock_realtime_k = await fetch_quotes_ohlc(stock_symbol, "15")
             except Exception:
-                logger.exception("获取实时行情数据失败")
+                logger.error("获取实时行情数据失败")
             else:
                 report_md.append(realtime_ohlc_to_md(stock_realtime_k))
         report_md.append(historical_ohlc_to_md(stock_hourly_k))
         try:
             index_hourly_k = await fetch_quotes_ohlc(symbol=ref_index_symbol, period="60", adjust="qfq")
         except Exception:
-            logger.exception("获取指数行情数据失败")
+            logger.error("获取指数行情数据失败")
         else:
             index_daily_k = resample_ohlc(index_hourly_k, "D")
             report_md.append(f"## 股票相对参考指数（{index_info}）表现")

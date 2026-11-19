@@ -1,4 +1,5 @@
 import time
+import contextlib
 import pandas as pd
 from datetime import datetime
 from clovers_agent import CloversAgent, Turn, Event, AgentTools
@@ -166,7 +167,8 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, name: str, asset_type
         file = analyze_md_file
         result = analyze_md
     if coro := event.send("file", file):
-        await coro
+        with contextlib.suppress(Exception):
+            await coro
     return result
 
 

@@ -193,10 +193,9 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, stocks: list[str], re
     for stock in stocks:
         symbol = await query_security_symbol("symbol", stock, agent.sentence_model)
         if not symbol:
-            symbols = await query_security_symbol("name", stock, agent.sentence_model)
-            if not symbols:
+            symbol = await query_security_symbol("name", stock, agent.sentence_model)
+            if not symbol:
                 continue
-            symbol = symbols[0]
         name, symbol = symbol[0].split(" ", 1)
         stock_hourly_k = await fetch_quotes_ohlc(symbol=symbol, period="60")
         stock_daily_k = resample_ohlc(stock_hourly_k, "D")

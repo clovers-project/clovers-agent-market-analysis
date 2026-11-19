@@ -3,5 +3,5 @@ if not __package__:
 
 from .main import TOOLS
 
-__version__ = "0.3.1"
+__version__ = "0.3.2"
 __all__ = ["TOOLS"]

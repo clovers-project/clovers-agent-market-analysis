@@ -62,7 +62,7 @@ def ohlc_to_md(ohlc: pd.DataFrame):
 
 
 async def fetch_quotes_ohlc(symbol: str, period: str, adjust: str = ""):
-    ohlc = await asyncio.to_thread(ak.stock_zh_a_minute, symbol=symbol, period=period, adjust=adjust)
+    ohlc = await asyncio.to_thread(ak.stock_zh_a_hist_min_sina, symbol=symbol, period=period, adjust=adjust)
     ohlc = ohlc.rename(columns={"day": "datetime"})
     ohlc["datetime"] = pd.to_datetime(ohlc["datetime"])
     ohlc["open"] = pd.to_numeric(ohlc["open"], errors="coerce")
@@ -230,7 +230,7 @@ async def update_security_symbol_data():
     stock_codes["name"] = stock_codes["name"].astype(str).str.replace(" ", "")
     stock_codes["symbol"] = stock_codes["symbol"].map(fmt_stock_symbol)
     stock_codes = stock_codes.dropna(subset=["symbol"])
-    index_codes = await asyncio.to_thread(ak.stock_zh_index_spot_sina)
+    index_codes = await asyncio.to_thread(ak.index_zh_spot_sina)
     index_codes = index_codes.rename(columns={"代码": "symbol", "名称": "name"})[["symbol", "name"]]
     index_codes["name"] = index_codes["name"].astype(str).str.replace(" ", "")
     symbol_data = pd.concat([stock_codes, index_codes], ignore_index=True)

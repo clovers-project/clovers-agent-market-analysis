@@ -61,8 +61,8 @@ def ohlc_to_md(ohlc: pd.DataFrame):
     return "\n".join((header, divider, *rows))
 
 
-async def fetch_quotes_ohlc(symbol: str, period: str, adjust: str = ""):
-    ohlc = await asyncio.to_thread(ak.stock_zh_a_hist_min_sina, symbol=symbol, period=period, adjust=adjust)
+async def fetch_quotes_ohlc(symbol: str, period: str):
+    ohlc = await asyncio.to_thread(ak.stock_zh_a_hist_min_sina, symbol=symbol, period=period)
     ohlc = ohlc.rename(columns={"day": "datetime"})
     ohlc["datetime"] = pd.to_datetime(ohlc["datetime"])
     ohlc["open"] = pd.to_numeric(ohlc["open"], errors="coerce")

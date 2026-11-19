@@ -122,7 +122,7 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, name: str, asset_type
         result = news
     else:
         stock_info = name
-        name, stock_symbol = stock_info.split(" ")
+        name, stock_symbol = stock_info.split(" ", 1)
         index_info = await query_security_symbol("symbol", ref_index_symbol, agent.sentence_model)
         if not index_info or len(index_info) > 1:
             index_info = "沪深300 sh000300"
@@ -131,7 +131,7 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, name: str, asset_type
             index_info = index_info[0]
             ref_index_symbol = ref_index_symbol.lower()
         try:
-            stock_hourly_k = await fetch_quotes_ohlc(symbol=stock_symbol, period="60", adjust="qfq")
+            stock_hourly_k = await fetch_quotes_ohlc(symbol=stock_symbol, period="60")
         except Exception:
             logger.error("获取行情数据失败")
             return news
@@ -146,7 +146,7 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, name: str, asset_type
                 report_md.append(realtime_ohlc_to_md(stock_realtime_k))
         report_md.append(historical_ohlc_to_md(stock_hourly_k))
         try:
-            index_hourly_k = await fetch_quotes_ohlc(symbol=ref_index_symbol, period="60", adjust="qfq")
+            index_hourly_k = await fetch_quotes_ohlc(symbol=ref_index_symbol, period="60")
         except Exception:
             logger.error("获取指数行情数据失败")
         else:
@@ -188,14 +188,14 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, stocks: list[str], re
     else:
         index_info = index_info[0]
     report = [f"## 参考指数：{index_info}"]
-    index_hourly_k = await fetch_quotes_ohlc(symbol=ref_index_symbol, period="60", adjust="qfq")
+    index_hourly_k = await fetch_quotes_ohlc(symbol=ref_index_symbol, period="60")
     index_daily_k = resample_ohlc(index_hourly_k, "D")
     for stock in stocks:
         symbol = await query_security_symbol("symbol", stock, agent.sentence_model)
         if not symbol:
             continue
-        name, symbol = symbol[0].split(" ")
-        stock_hourly_k = await fetch_quotes_ohlc(symbol=symbol, period="60", adjust="qfq")
+        name, symbol = symbol[0].split(" ", 1)
+        stock_hourly_k = await fetch_quotes_ohlc(symbol=symbol, period="60")
         stock_daily_k = resample_ohlc(stock_hourly_k, "D")
         report.append(f"## {name}")
         report.append(relative_features_md(stock_daily_k, index_daily_k))

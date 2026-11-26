@@ -32,7 +32,7 @@ TOOLS = AgentTools()
 async def startup(agent: CloversAgent) -> None:
     global SENTENCE_MODEL, API, RESPONSE_API
     SENTENCE_MODEL = agent.sentence_model
-    API = agent.api("analyze_security")
+    API = agent.api("deepseek")
     RESPONSE_API = ResponseAPI(agent.async_client, API)
 
 
@@ -67,7 +67,7 @@ async def _(agent: CloversAgent, turn: Turn, event: Event):
 async def _(agent: CloversAgent, turn: Turn, event: Event, column: str, value: str):
     lines = await query_security_symbol(column, value, SENTENCE_MODEL)
     if lines:
-        return "\n".join(f"{symbol} {name}" for symbol, name in lines)
+        return "\n".join(f"{name} {symbol}" for name, symbol in lines)
     else:
         return "未查询到结果"
 

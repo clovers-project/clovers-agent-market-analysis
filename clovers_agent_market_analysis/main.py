@@ -134,7 +134,7 @@ async def analyze_stock(
         logger.error("获取行情数据失败: %s %s", index_name, stock_symbol)
         return news
     stock_daily_k = resample_ohlc(stock_hourly_k, "D")
-    source_md = [f"## {index_name} {stock_symbol}"]
+    source_md = [f"## 个股行情（{stock_symbol}）"]
     if stock_hourly_k.index[-1] < pd.Timestamp.now().normalize():
         try:
             stock_realtime_k = await fetch_quotes_ohlc(stock_symbol, "15")
@@ -149,7 +149,7 @@ async def analyze_stock(
         logger.error("获取指数行情数据失败: %s %s", index_name, index_symbol)
     else:
         index_daily_k = resample_ohlc(index_hourly_k, "D")
-        source_md.append(f"## 股票相对参考指数（{index_info}）表现")
+        source_md.append(f"## 相对参考指数表现（{index_name} {index_symbol}）")
         source_md.append(relative_features_md(stock_daily_k, index_daily_k))
     if news:
         source_md.append(news[0])
@@ -225,7 +225,7 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, stocks: list[str], re
         index_symbol = "sh000300"
     else:
         index_name, index_symbol = index_info[0]
-    report = [f"## 参考指数：{index_name}"]
+    report = [f"## 参考指数：{index_name} {index_symbol}"]
     index_hourly_k = await fetch_quotes_ohlc(symbol=index_symbol, period="60")
     index_daily_k = resample_ohlc(index_hourly_k, "D")
     for stock in stocks:

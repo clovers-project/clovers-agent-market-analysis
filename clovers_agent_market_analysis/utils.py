@@ -107,63 +107,99 @@ def historical_ohlc_to_md(hourly_k: pd.DataFrame):
 def relative_features_md(
     stock_daily_k: pd.DataFrame,
     index_daily_k: pd.DataFrame,
-    excess_windows=(5, 20, 60),  # 超额收益周期
-    rs_window=10,  # RS 窗口
-    corr_window=60,  # 滚动相关性窗口
-    capture_window=60,  # 上涨/下跌捕获率滚动窗口
-):
+    excess_windows=(5, 20, 60),
+    rs_window: int = 10,
+    corr_window: int = 60,
+    capture_window: int = 60,
+) -> str:
+    windows = (*excess_windows, rs_window, corr_window, capture_window)
+    if min(windows) < 1:
+        raise ValueError("统计窗口必须大于 0")
 
-    df = pd.concat(
-        [stock_daily_k["close"].rename("stock_close"), index_daily_k["close"].rename("index_close")],
-        axis=1,
-        join="inner",
-    ).dropna()
-    stock_ret = df["stock_ret"] = df["stock_close"].pct_change()
-    index_ret = df["index_ret"] = df["index_close"].pct_change()
-    df["excess_ret"] = stock_ret - index_ret
-    excess_ret = df[["excess_ret"]]  # excess_ret 算 Sharpe 需要保留更多数据
-    length = min(len(df), 2 * max(excess_windows[-1], rs_window, corr_window, capture_window))
-    df = df.tail(length)
-    for x in excess_windows:
-        stock_ret = df["stock_close"].pct_change(x)
-        index_ret = df["index_close"].pct_change(x)
-        df[f"relative_return_{x}d"] = (1 + stock_ret) / (1 + index_ret) - 1
-    # RS 移动平均值、RS 变化、RS 均线斜率
-    rs = df["stock_close"] / df["index_close"]
+    closes = pd.concat([stock_daily_k["close"].rename("stock"), index_daily_k["close"].rename("benchmark")], axis=1).sort_index()
+    closes = closes.where(closes.gt(0) & np.isfinite(closes))
+    paired_closes = closes.dropna()
+    if paired_closes.empty:
+        return "相对指标不可用（个股与参考指数没有共同有效收盘价）。"
 
-    def calc_slope(x):
-        y = x.to_numpy()
-        t = np.arange(len(y))
-        return np.polyfit(t, y, 1)[0]
+    as_of = paired_closes.index[-1]
+    # 先在完整时间轴上算日收益，避免把停牌或缺失期间的累计涨跌当成单日涨跌。
+    daily_returns = closes.loc[:as_of].pct_change(fill_method=None).replace([np.inf, -np.inf], np.nan).dropna()
+    relative_close = paired_closes["stock"] / paired_closes["benchmark"]
 
-    df["rs_slope"] = pd.Series(np.log(rs)).rolling(rs_window).apply(calc_slope, raw=False)
-    stock_ret = df["stock_ret"]
-    index_ret = df["index_ret"]
-    df["rolling_corr"] = stock_ret.rolling(corr_window).corr(index_ret)
-    up_stock = (1 + stock_ret.where(index_ret > 0, 0)).rolling(capture_window).apply(np.prod, raw=True)
-    up_index = (1 + index_ret.where(index_ret > 0, 0)).rolling(capture_window).apply(np.prod, raw=True)
-    down_stock = (1 + stock_ret.where(index_ret < 0, 0)).rolling(capture_window).apply(np.prod, raw=True)
-    down_index = (1 + index_ret.where(index_ret < 0, 0)).rolling(capture_window).apply(np.prod, raw=True)
-    df["upside_capture"] = (up_stock - 1).div((up_index - 1).replace(0, np.nan))
-    df["downside_capture"] = (down_stock - 1).div((down_index - 1).replace(0, np.nan))
-    # 10. 相对收益 Sharpe：全期超额收益年化夏普
-    now = df.index[-1]
-    last_y = now - pd.DateOffset(years=1)
-    excess_ret = excess_ret[last_y:]["excess_ret"]
-    excess_std = excess_ret.std()
-    if excess_std == 0 or np.isnan(excess_std):
-        relative_sharpe = np.nan
+    def fmt(value: float, spec: str = ".2%") -> str:
+        return format(value, spec) if np.isfinite(value) else "不可用"
+
+    if not daily_returns.empty and daily_returns.index[-1] != as_of:
+        return_as_of_note = f"，日收益截至 {daily_returns.index[-1]:%Y-%m-%d}"
     else:
-        relative_sharpe = excess_ret.mean() / excess_std * np.sqrt(252)
-    last = df.iloc[-1]
-    # 12. 相对收益胜率
-    report = [f"{x}D 相对收益率:{last[f"relative_return_{x}d"]:.2%}" for x in excess_windows]
-    report.append(f"{rs_window}D RS对数斜率: {last["rs_slope"]:.3g}")
-    report.append(f"{corr_window}D 滚动相关性: {last['rolling_corr']:.2%}")
-    report.append(f"{capture_window}D 上涨捕获率: {last['upside_capture']:.2%}")
-    report.append(f"{capture_window}D 下跌捕获率: {last['downside_capture']:.2%}")
-    report.append(f"近{length}日跑赢指数交易日占比: {(df["excess_ret"] > 0).mean():.2%}")
-    report.append(f"相对信息比率: {relative_sharpe:.2f}")
+        return_as_of_note = ""
+    report = [
+        f"统计截至 {as_of:%Y-%m-%d}。个股与参考指数按交易日对齐，各窗口按有效观测计"
+        f"（{len(paired_closes)} 个收盘日、{len(daily_returns)} 个日收益样本{return_as_of_note}）。\n",
+    ]
+    for window in excess_windows:
+        if len(paired_closes) <= window:
+            report.append(f"- {window} 日收益不可用（样本不足）")
+            continue
+        start = paired_closes.iloc[-window - 1]
+        gross = paired_closes.iloc[-1] / start
+        relative_return = gross["stock"] / gross["benchmark"] - 1
+        report.append(
+            f"- {window} 日收益（起始日 {start.name:%Y-%m-%d}）"
+            f"个股 {fmt(gross['stock'] - 1)}，指数 {fmt(gross['benchmark'] - 1)}，相对 {fmt(relative_return)}"
+        )
+
+    rs_trend = np.nan
+    if len(relative_close) >= rs_window >= 2:
+        log_relative_close = np.log(relative_close.tail(rs_window))
+        rs_trend = np.expm1(np.polyfit(np.arange(rs_window), log_relative_close, 1)[0])
+
+    risk_returns = daily_returns.tail(corr_window)
+    beta = correlation = np.nan
+    tolerance = 1e-12
+    if len(risk_returns) == corr_window >= 2:
+        stock_std = risk_returns["stock"].std()
+        benchmark_std = risk_returns["benchmark"].std()
+        if benchmark_std > tolerance:
+            covariance = risk_returns["stock"].cov(risk_returns["benchmark"])
+            beta = covariance / benchmark_std**2
+            if stock_std > tolerance:
+                correlation = covariance / (stock_std * benchmark_std)
+    report.append(f"- {rs_window} 日相对趋势（每期）{fmt(rs_trend, '.3%')}")
+    report.append(f"- {corr_window} 日 Beta {fmt(beta, '.2f')}，相关系数 {fmt(correlation, '.2f')}")
+
+    drawdown_label = f"- {corr_window} 日最大回撤"
+    if len(paired_closes) > corr_window:
+        risk_closes = paired_closes.tail(corr_window + 1).assign(relative=relative_close)
+        drawdowns = (risk_closes / risk_closes.cummax() - 1).min()
+        report.append(
+            f"{drawdown_label} 个股 {fmt(drawdowns['stock'])}，参考指数 {fmt(drawdowns['benchmark'])}，相对净值 {fmt(drawdowns['relative'])}"
+        )
+    else:
+        report.append(f"{drawdown_label} 不可用")
+
+    capture_returns = daily_returns.tail(capture_window)
+    for label, mask in (("上涨", capture_returns["benchmark"].gt(0)), ("下跌", capture_returns["benchmark"].lt(0))):
+        selected = capture_returns.loc[mask]
+        capture = np.nan
+        if len(capture_returns) == capture_window and not selected.empty:
+            compounded = (1 + selected).prod() - 1
+            if abs(compounded["benchmark"]) > tolerance:
+                capture = compounded["stock"] / compounded["benchmark"]
+        report.append(f"- {capture_window} 日{label}捕获率 {fmt(capture)}（基准{label}日 {len(selected)} 个）")
+
+    excess_returns = daily_returns["stock"] - daily_returns["benchmark"]
+    recent_excess = excess_returns.tail(2 * max(windows))
+    report.append(f"- 近 {len(recent_excess)} 日跑赢比例 {fmt(recent_excess.gt(0).mean())}")
+    past_year_excess = excess_returns.loc[as_of - pd.DateOffset(years=1) :]
+    excess_std = past_year_excess.std()
+    annualization = np.sqrt(252)
+    information_ratio = past_year_excess.mean() / excess_std * annualization if excess_std > tolerance else np.nan
+    report.append(
+        f"- 近一年跟踪误差 {fmt(excess_std * annualization)}，信息比率 {fmt(information_ratio, '.2f')}"
+        f"（{len(past_year_excess)} 个样本，按 252 日年化）"
+    )
     return "\n".join(report)
 
 

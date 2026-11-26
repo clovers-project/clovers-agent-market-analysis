@@ -210,28 +210,28 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, name: str, asset_type
     "compute_stock_relative_features",
     "计算指定股票与参考指数的相对特征。",
     {
-        "stocks": {"type": "array", "description": "待计算的股票名称或代码的列表"},
+        "stocks": {"type": "array", "description": "待计算的股票名称列表"},
         "ref_index_symbol": {"type": "string", "description": "参考指数代码"},
     },
     category=MARKET_ANALYSIS,
     required=["stocks"],
 )
 async def _(agent: CloversAgent, turn: Turn, event: Event, stocks: list[str], ref_index_symbol: str = "sh000300"):
+    if not stocks:
+        return "stocks 参数不能为空"
     index_info = await query_security_symbol("symbol", ref_index_symbol, SENTENCE_MODEL)
     if not index_info or len(index_info) > 1:
-        index_info = "沪深300 sh000300"
-        ref_index_symbol = "sh000300"
+        index_name = "沪深300"
+        index_symbol = "sh000300"
     else:
-        index_info = index_info[0]
-    report = [f"## 参考指数：{index_info}"]
-    index_hourly_k = await fetch_quotes_ohlc(symbol=ref_index_symbol, period="60")
+        index_name, index_symbol = index_info[0]
+    report = [f"## 参考指数：{index_name}"]
+    index_hourly_k = await fetch_quotes_ohlc(symbol=index_symbol, period="60")
     index_daily_k = resample_ohlc(index_hourly_k, "D")
     for stock in stocks:
-        symbol = await query_security_symbol("symbol", stock, SENTENCE_MODEL)
+        symbol = await query_security_symbol("name", stock, SENTENCE_MODEL)
         if not symbol:
-            symbol = await query_security_symbol("name", stock, SENTENCE_MODEL)
-            if not symbol:
-                continue
+            continue
         name, symbol = symbol[0]
         stock_hourly_k = await fetch_quotes_ohlc(symbol=symbol, period="60")
         stock_daily_k = resample_ohlc(stock_hourly_k, "D")

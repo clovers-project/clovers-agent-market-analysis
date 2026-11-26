@@ -1,11 +1,13 @@
 import time
 import contextlib
 import pandas as pd
+from copy import deepcopy
 from pathlib import Path
 from datetime import datetime
 from clovers_agent import CloversAgent, Turn, Event, AgentTools
 from clovers.logger import logger
-from .api import ResponseAPI
+from clovers_agent.config import CONFIG as AGENT_CONFIG
+from clovers_agent.api import OpenAIAPI
 from .utils import (
     WORKSPACE,
     query_security_symbol,
@@ -30,10 +32,11 @@ TOOLS = AgentTools()
 
 @TOOLS.on_startup
 async def startup(agent: CloversAgent) -> None:
-    global SENTENCE_MODEL, API, RESPONSE_API
+    global SENTENCE_MODEL, DEEPSEEK_API, ANALYSE_API
     SENTENCE_MODEL = agent.sentence_model
-    API = agent.api("deepseek")
-    RESPONSE_API = ResponseAPI(agent.async_client, API)
+    config = deepcopy(AGENT_CONFIG.apis["deepseek"])
+    DEEPSEEK_API = OpenAIAPI(agent.async_client, config)
+    ANALYSE_API = agent.api("analyze_security")
 
 
 @TOOLS.create_category(MARKET_ANALYSIS, "个股/指数/期货等相关功能。包含参数计算、实时行情，新闻分析等功能。")
@@ -100,9 +103,15 @@ async def asset_news(
     if news:
         input_text.append(NEWS_UPDATE_CONTEXT_PROMPT)
         input_text.append(news)
-    news = await RESPONSE_API.call_api(system_prompt, "".join(input_text), usage_counter)
-    if not news:
-        return
+    payload = DEEPSEEK_API.build_payload(system_prompt)
+    payload["messages"].append({"role": "user", "content": "".join(input_text)})
+    payload["thinking"] = {"type": "enabled"}
+    payload["tools"] = [  # type: ignore
+        {"type": "deepseek_web_search", "name": "deepseek_web_search"},
+        {"type": "deepseek_read_url", "name": "deepseek_read_url"},
+    ]
+    message = await DEEPSEEK_API.call_api(payload, usage_counter)
+    news = message["content"]
     news_md.write_text(news, encoding="utf-8")
     return news, news_md
 
@@ -145,9 +154,9 @@ async def analyze_stock(
     if news:
         source_md.append(news[0])
     source_md = "\n\n".join(source_md)
-    payload = API.build_payload(STOCK_ANALYSIS_PROMPT)
+    payload = ANALYSE_API.build_payload(STOCK_ANALYSIS_PROMPT)
     payload["messages"].append({"role": "user", "content": source_md})
-    message = await API.call_api(payload, usage_counter)
+    message = await ANALYSE_API.call_api(payload, usage_counter)
     analyze_md = message["content"]
     analyze_md_file = WORKSPACE / f"{stock_symbol}.md"
     analyze_md_file.write_text(analyze_md, encoding="utf-8")

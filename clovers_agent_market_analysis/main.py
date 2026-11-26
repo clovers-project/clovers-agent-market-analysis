@@ -5,6 +5,7 @@ from pathlib import Path
 from datetime import datetime
 from clovers_agent import CloversAgent, Turn, Event, AgentTools
 from clovers.logger import logger
+from .api import ResponseAPI
 from .utils import (
     WORKSPACE,
     query_security_symbol,
@@ -25,6 +26,14 @@ from .constants import (
 )
 
 TOOLS = AgentTools()
+
+
+@TOOLS.on_startup
+async def startup(agent: CloversAgent) -> None:
+    global SENTENCE_MODEL, API, RESPONSE_API
+    SENTENCE_MODEL = agent.sentence_model
+    API = agent.api("analyze_security")
+    RESPONSE_API = ResponseAPI(agent.async_client, API)
 
 
 @TOOLS.create_category(MARKET_ANALYSIS, "个股/指数/期货等相关功能。包含参数计算、实时行情，新闻分析等功能。")
@@ -56,7 +65,7 @@ async def _(agent: CloversAgent, turn: Turn, event: Event):
     category=MARKET_ANALYSIS,
 )
 async def _(agent: CloversAgent, turn: Turn, event: Event, column: str, value: str):
-    lines = await query_security_symbol(column, value, agent.sentence_model)
+    lines = await query_security_symbol(column, value, SENTENCE_MODEL)
     if lines:
         return "\n".join(f"{symbol} {name}" for symbol, name in lines)
     else:
@@ -73,7 +82,12 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, symbol: str):
     return realtime_ohlc_to_md(await fetch_quotes_ohlc(symbol, "15"))
 
 
-async def asset_news(agent: CloversAgent, turn: Turn, event: Event, name: str, asset_type: str, system_prompt: str):
+async def asset_news(
+    name: str,
+    asset_type: str,
+    system_prompt: str,
+    usage_counter: dict,
+):
     WORKSPACE.mkdir(parents=True, exist_ok=True)
     news_md = WORKSPACE / f"{name}_{asset_type}.md"
     news = None
@@ -82,14 +96,11 @@ async def asset_news(agent: CloversAgent, turn: Turn, event: Event, name: str, a
             news = news_md.read_text(encoding="utf-8")
             if (time.time() - news_md.stat().st_mtime) < 14400:
                 return news, news_md
-    news_turn = turn.create_turn()
-    news_turn.create_payload(agent.api("analyze_security"), system_prompt)
-    news_turn.payload["tools"] = [agent.tool_manifest["web_search"]]
-    news_turn.input_text(f"请根据{datetime.now().strftime("%Y年%m月%d日")}最新信息，为 {name} 撰写一份详细新闻报告。")
+    input_text = [f"请根据{datetime.now().strftime("%Y年%m月%d日")}最新信息，为 {name} 撰写一份详细新闻报告。"]
     if news:
-        news_turn.input_text(NEWS_UPDATE_CONTEXT_PROMPT)
-        news_turn.input_text(news)
-    news = await agent.resolve_turn(news_turn, event)
+        input_text.append(NEWS_UPDATE_CONTEXT_PROMPT)
+        input_text.append(news)
+    news = await RESPONSE_API.call_api(system_prompt, "".join(input_text), usage_counter)
     if not news:
         return
     news_md.write_text(news, encoding="utf-8")
@@ -97,14 +108,12 @@ async def asset_news(agent: CloversAgent, turn: Turn, event: Event, name: str, a
 
 
 async def analyze_stock(
-    agent: CloversAgent,
-    turn: Turn,
-    event: Event,
     stock_symbol: str,
     index_symbol: str,
-    news: tuple[str, Path] | None = None,
+    news: tuple[str, Path] | None,
+    usage_counter: dict,
 ):
-    index_info = await query_security_symbol("symbol", index_symbol, agent.sentence_model)
+    index_info = await query_security_symbol("symbol", index_symbol, SENTENCE_MODEL)
     if not index_info or len(index_info) > 1:
         index_name = "沪深300"
         index_symbol = "sh000300"
@@ -136,18 +145,13 @@ async def analyze_stock(
     if news:
         source_md.append(news[0])
     source_md = "\n\n".join(source_md)
-    analyze_turn = turn.create_turn()
-    analyze_turn.create_payload(agent.api("analyze_security"), STOCK_ANALYSIS_PROMPT)
-    analyze_turn.input_text(source_md)
-    analyze_md = await agent.resolve_turn(analyze_turn, event)
-    if not analyze_md:
-        source_md_file = WORKSPACE / f"{stock_symbol}_source.md"
-        source_md_file.write_text(source_md, encoding="utf-8")
-        return source_md, source_md_file
-    else:
-        analyze_md_file = WORKSPACE / f"{stock_symbol}.md"
-        analyze_md_file.write_text(analyze_md, encoding="utf-8")
-        return analyze_md, analyze_md_file
+    payload = API.build_payload(STOCK_ANALYSIS_PROMPT)
+    payload["messages"].append({"role": "user", "content": source_md})
+    message = await API.call_api(payload, usage_counter)
+    analyze_md = message["content"]
+    analyze_md_file = WORKSPACE / f"{stock_symbol}.md"
+    analyze_md_file.write_text(analyze_md, encoding="utf-8")
+    return analyze_md, analyze_md_file
 
 
 @TOOLS.register(
@@ -168,20 +172,20 @@ async def analyze_stock(
 async def _(agent: CloversAgent, turn: Turn, event: Event, name: str, asset_type: str, ref_index_symbol: str = "sh000300"):
     match asset_type:
         case "stock":
-            stocks_info = await query_security_symbol("name", name, agent.sentence_model)
+            stocks_info = await query_security_symbol("name", name, SENTENCE_MODEL)
             if not stocks_info:
                 return f"未找到{name}"
             if len(stocks_info) > 1:
                 return f"{name} 匹配到多个结果:\n{"\n".join(f"{symbol} {name}" for symbol, name in stocks_info)}"
             name, stock_symbol = stocks_info[0]
-            news = await asset_news(agent, turn, event, name, asset_type, STOCK_NEWS_RESEARCH_PROMPT)
-            result = await analyze_stock(agent, turn, event, stock_symbol, ref_index_symbol, news)
+            news = await asset_news(name, asset_type, STOCK_NEWS_RESEARCH_PROMPT, turn.usage_counter)
+            result = await analyze_stock(stock_symbol, ref_index_symbol, news, turn.usage_counter)
         case "index":
-            result = await asset_news(agent, turn, event, name, asset_type, INDEX_NEWS_RESEARCH_PROMPT)
+            result = await asset_news(name, asset_type, INDEX_NEWS_RESEARCH_PROMPT, turn.usage_counter)
         case "futures":
-            result = await asset_news(agent, turn, event, name, asset_type, FUTURES_NEWS_RESEARCH_PROMPT)
+            result = await asset_news(name, asset_type, FUTURES_NEWS_RESEARCH_PROMPT, turn.usage_counter)
         case "industry":
-            result = await asset_news(agent, turn, event, name, asset_type, INDUSTRY_NEWS_RESEARCH_PROMPT)
+            result = await asset_news(name, asset_type, INDUSTRY_NEWS_RESEARCH_PROMPT, turn.usage_counter)
         case _:
             return "无效的资产类型"
     if not result:
@@ -204,7 +208,7 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, name: str, asset_type
     required=["stocks"],
 )
 async def _(agent: CloversAgent, turn: Turn, event: Event, stocks: list[str], ref_index_symbol: str = "sh000300"):
-    index_info = await query_security_symbol("symbol", ref_index_symbol, agent.sentence_model)
+    index_info = await query_security_symbol("symbol", ref_index_symbol, SENTENCE_MODEL)
     if not index_info or len(index_info) > 1:
         index_info = "沪深300 sh000300"
         ref_index_symbol = "sh000300"
@@ -214,9 +218,9 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, stocks: list[str], re
     index_hourly_k = await fetch_quotes_ohlc(symbol=ref_index_symbol, period="60")
     index_daily_k = resample_ohlc(index_hourly_k, "D")
     for stock in stocks:
-        symbol = await query_security_symbol("symbol", stock, agent.sentence_model)
+        symbol = await query_security_symbol("symbol", stock, SENTENCE_MODEL)
         if not symbol:
-            symbol = await query_security_symbol("name", stock, agent.sentence_model)
+            symbol = await query_security_symbol("name", stock, SENTENCE_MODEL)
             if not symbol:
                 continue
         name, symbol = symbol[0]

@@ -238,10 +238,15 @@ async def update_security_symbol_data():
     return symbol_data
 
 
-QUERY_SYMBOL_CACHE = CacheDict[str, str](50)
+QUERY_SYMBOL_CACHE = CacheDict[str, tuple[str, str]](50)
 
 
-async def query_security_symbol(column: str, value: str, sentence_model: SentenceTransformer, limit: int = 10) -> list[str] | None:
+async def query_security_symbol(
+    column: str,
+    value: str,
+    sentence_model: SentenceTransformer,
+    limit: int = 10,
+) -> list[tuple[str, str]] | None:
     """
     根据股票名称或代码查询股票信息
     """
@@ -263,7 +268,9 @@ async def query_security_symbol(column: str, value: str, sentence_model: Sentenc
             names = df["name"].astype(str).tolist()
             scores = batch_similarity(names, value, sentence_model)
             df["similarity"] = scores
-            return df.sort_values(by="similarity", ascending=False).head(limit)
+            df = df.sort_values(by="similarity", ascending=False).head(limit)
+            threshold = df["similarity"].mean()
+            return df[df["similarity"] >= threshold]
 
         query_fn = query_fn_name
 
@@ -293,7 +300,7 @@ async def query_security_symbol(column: str, value: str, sentence_model: Sentenc
     for info in result.to_dict(orient="records"):
         symbol = info["symbol"]
         name = info["name"]
-        item = f"{name} {symbol}"
+        item = (name, symbol)
         QUERY_SYMBOL_CACHE[f"symbol:{symbol}"] = item
         QUERY_SYMBOL_CACHE[f"name:{name}"] = item
         infos.append(item)

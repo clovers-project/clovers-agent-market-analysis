@@ -1,6 +1,7 @@
 import time
 import contextlib
 import pandas as pd
+from pathlib import Path
 from datetime import datetime
 from clovers_agent import CloversAgent, Turn, Event, AgentTools
 from clovers.logger import logger
@@ -35,8 +36,9 @@ async def _(agent: CloversAgent, turn: Turn, event: Event):
 若不知道股票正式名称或代码，请使用 `query_security_symbol`查询或直接向用户确认，严禁猜测或捏造。
 
 ## 下面的工具在一次任务中只能执行一次
-- 分析特定金融对象时使用 `analyze_security`，该工具是集成了整个 `{MARKET_ANALYSIS}` 工具组的完整工作流，调用此工具时无需调用其他工具。
+- 完整分析特定金融对象时使用 `analyze_security`，该工具是集成了整个 `{MARKET_ANALYSIS}` 工具组的完整工作流，调用此工具时无需调用其他工具。
 - 分析多个股票时只比较相对强弱，使用 `compute_stock_relative_features` 
+- 仅进行行情分析时候，使用 `fetch_realtime_quotes` 获取实时报价
 """
 
 
@@ -55,7 +57,10 @@ async def _(agent: CloversAgent, turn: Turn, event: Event):
 )
 async def _(agent: CloversAgent, turn: Turn, event: Event, column: str, value: str):
     lines = await query_security_symbol(column, value, agent.sentence_model)
-    return "\n".join(lines) if lines else "未查询到结果"
+    if lines:
+        return "\n".join(f"{symbol} {name}" for symbol, name in lines)
+    else:
+        return "未查询到结果"
 
 
 @TOOLS.register(
@@ -66,6 +71,83 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, column: str, value: s
 )
 async def _(agent: CloversAgent, turn: Turn, event: Event, symbol: str):
     return realtime_ohlc_to_md(await fetch_quotes_ohlc(symbol, "15"))
+
+
+async def asset_news(agent: CloversAgent, turn: Turn, event: Event, name: str, asset_type: str, system_prompt: str):
+    WORKSPACE.mkdir(parents=True, exist_ok=True)
+    news_md = WORKSPACE / f"{name}_{asset_type}.md"
+    news = None
+    if news_md.exists():
+        with contextlib.suppress(Exception):
+            news = news_md.read_text(encoding="utf-8")
+            if (time.time() - news_md.stat().st_mtime) < 14400:
+                return news, news_md
+    news_turn = turn.create_turn()
+    news_turn.create_payload(agent.api("analyze_security"), system_prompt)
+    news_turn.payload["tools"] = [agent.tool_manifest["web_search"]]
+    news_turn.input_text(f"请根据{datetime.now().strftime("%Y年%m月%d日")}最新信息，为 {name} 撰写一份详细新闻报告。")
+    if news:
+        news_turn.input_text(NEWS_UPDATE_CONTEXT_PROMPT)
+        news_turn.input_text(news)
+    news = await agent.resolve_turn(news_turn, event)
+    if not news:
+        return
+    news_md.write_text(news, encoding="utf-8")
+    return news, news_md
+
+
+async def analyze_stock(
+    agent: CloversAgent,
+    turn: Turn,
+    event: Event,
+    stock_symbol: str,
+    index_symbol: str,
+    news: tuple[str, Path] | None = None,
+):
+    index_info = await query_security_symbol("symbol", index_symbol, agent.sentence_model)
+    if not index_info or len(index_info) > 1:
+        index_name = "沪深300"
+        index_symbol = "sh000300"
+    else:
+        index_name, index_symbol = index_info[0]
+    try:
+        stock_hourly_k = await fetch_quotes_ohlc(symbol=stock_symbol, period="60")
+    except Exception:
+        logger.error("获取行情数据失败: %s %s", index_name, stock_symbol)
+        return news
+    stock_daily_k = resample_ohlc(stock_hourly_k, "D")
+    source_md = [f"## {index_name} {stock_symbol}"]
+    if stock_hourly_k.index[-1] < pd.Timestamp.now().normalize():
+        try:
+            stock_realtime_k = await fetch_quotes_ohlc(stock_symbol, "15")
+        except Exception:
+            logger.error("获取实时行情数据失败: %s %s", index_name, stock_symbol)
+        else:
+            source_md.append(realtime_ohlc_to_md(stock_realtime_k))
+    source_md.append(historical_ohlc_to_md(stock_hourly_k))
+    try:
+        index_hourly_k = await fetch_quotes_ohlc(symbol=index_symbol, period="60")
+    except Exception:
+        logger.error("获取指数行情数据失败: %s %s", index_name, index_symbol)
+    else:
+        index_daily_k = resample_ohlc(index_hourly_k, "D")
+        source_md.append(f"## 股票相对参考指数（{index_info}）表现")
+        source_md.append(relative_features_md(stock_daily_k, index_daily_k))
+    if news:
+        source_md.append(news[0])
+    source_md = "\n\n".join(source_md)
+    analyze_turn = turn.create_turn()
+    analyze_turn.create_payload(agent.api("analyze_security"), STOCK_ANALYSIS_PROMPT)
+    analyze_turn.input_text(source_md)
+    analyze_md = await agent.resolve_turn(analyze_turn, event)
+    if not analyze_md:
+        source_md_file = WORKSPACE / f"{stock_symbol}_source.md"
+        source_md_file.write_text(source_md, encoding="utf-8")
+        return source_md, source_md_file
+    else:
+        analyze_md_file = WORKSPACE / f"{stock_symbol}.md"
+        analyze_md_file.write_text(analyze_md, encoding="utf-8")
+        return analyze_md, analyze_md_file
 
 
 @TOOLS.register(
@@ -90,86 +172,25 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, name: str, asset_type
             if not stocks_info:
                 return f"未找到{name}"
             if len(stocks_info) > 1:
-                return f"{name} 匹配到多个结果:\n{'\n'.join(stocks_info)}"
-            name = stocks_info[0]
-            system_prompt = STOCK_NEWS_RESEARCH_PROMPT
+                return f"{name} 匹配到多个结果:\n{"\n".join(f"{symbol} {name}" for symbol, name in stocks_info)}"
+            name, stock_symbol = stocks_info[0]
+            news = await asset_news(agent, turn, event, name, asset_type, STOCK_NEWS_RESEARCH_PROMPT)
+            result = await analyze_stock(agent, turn, event, stock_symbol, ref_index_symbol, news)
         case "index":
-            system_prompt = INDEX_NEWS_RESEARCH_PROMPT
+            result = await asset_news(agent, turn, event, name, asset_type, INDEX_NEWS_RESEARCH_PROMPT)
         case "futures":
-            system_prompt = FUTURES_NEWS_RESEARCH_PROMPT
+            result = await asset_news(agent, turn, event, name, asset_type, FUTURES_NEWS_RESEARCH_PROMPT)
         case "industry":
-            system_prompt = INDUSTRY_NEWS_RESEARCH_PROMPT
+            result = await asset_news(agent, turn, event, name, asset_type, INDUSTRY_NEWS_RESEARCH_PROMPT)
         case _:
             return "无效的资产类型"
-    WORKSPACE.mkdir(parents=True, exist_ok=True)
-    news_md = WORKSPACE / f"{name}_{asset_type}.md"
-    news_md_is_file = news_md.is_file()
-    if news_md_is_file and (time.time() - news_md.stat().st_mtime) < 14400:
-        news = news_md.read_text(encoding="utf-8")
-    else:
-        news_turn = turn.create_turn()
-        news_turn.create_payload(agent.api("analyze_security"), system_prompt)
-        news_turn.payload["tools"] = [agent.tool_manifest["web_search"]]
-        news_turn.input_text(f"请根据{datetime.now().strftime("%Y年%m月%d日")}最新信息，为 {name} 撰写一份详细新闻报告。")
-        if news_md_is_file:
-            news_turn.input_text(NEWS_UPDATE_CONTEXT_PROMPT)
-            news_turn.input_text(news_md.read_text(encoding="utf-8"))
-        news = await agent.resolve_turn(news_turn, event)
-        if not news:
-            return "信息收集失败"
-        news_md.write_text(news, encoding="utf-8")
-    if asset_type != "stock":
-        file = news_md
-        result = news
-    else:
-        stock_info = name
-        name, stock_symbol = stock_info.split(" ", 1)
-        index_info = await query_security_symbol("symbol", ref_index_symbol, agent.sentence_model)
-        if not index_info or len(index_info) > 1:
-            index_info = "沪深300 sh000300"
-            ref_index_symbol = "sh000300"
-        else:
-            index_info = index_info[0]
-            ref_index_symbol = ref_index_symbol.lower()
-        try:
-            stock_hourly_k = await fetch_quotes_ohlc(symbol=stock_symbol, period="60")
-        except Exception:
-            logger.error("获取行情数据失败")
-            return news
-        stock_daily_k = resample_ohlc(stock_hourly_k, "D")
-        report_md = [f"## {stock_info}"]
-        if stock_hourly_k.index[-1] < pd.Timestamp.now().normalize():
-            try:
-                stock_realtime_k = await fetch_quotes_ohlc(stock_symbol, "15")
-            except Exception:
-                logger.error("获取实时行情数据失败")
-            else:
-                report_md.append(realtime_ohlc_to_md(stock_realtime_k))
-        report_md.append(historical_ohlc_to_md(stock_hourly_k))
-        try:
-            index_hourly_k = await fetch_quotes_ohlc(symbol=ref_index_symbol, period="60")
-        except Exception:
-            logger.error("获取指数行情数据失败")
-        else:
-            index_daily_k = resample_ohlc(index_hourly_k, "D")
-            report_md.append(f"## 股票相对参考指数（{index_info}）表现")
-            report_md.append(relative_features_md(stock_daily_k, index_daily_k))
-        report_md.append(news)
-        report_md = "\n\n".join(report_md)
-        analyze_turn = turn.create_turn()
-        analyze_turn.create_payload(agent.api("analyze_security"), STOCK_ANALYSIS_PROMPT)
-        analyze_turn.input_text(report_md)
-        analyze_md = await agent.resolve_turn(analyze_turn, event)
-        if not analyze_md:
-            return report_md
-        analyze_md_file = WORKSPACE / f"{stock_symbol}.md"
-        analyze_md_file.write_text(analyze_md, encoding="utf-8")
-        file = analyze_md_file
-        result = analyze_md
+    if not result:
+        return "信息收集失败"
+    analyze, file = result
     if coro := event.send("file", file):
         with contextlib.suppress(Exception):
             await coro
-    return result
+    return analyze
 
 
 @TOOLS.register(
@@ -198,7 +219,7 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, stocks: list[str], re
             symbol = await query_security_symbol("name", stock, agent.sentence_model)
             if not symbol:
                 continue
-        name, symbol = symbol[0].split(" ", 1)
+        name, symbol = symbol[0]
         stock_hourly_k = await fetch_quotes_ohlc(symbol=symbol, period="60")
         stock_daily_k = resample_ohlc(stock_hourly_k, "D")
         report.append(f"## {name}")

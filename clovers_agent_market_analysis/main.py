@@ -134,21 +134,22 @@ async def analyze_stock(
         return news
     stock_daily_k = resample_ohlc(stock_hourly_k, "D")
     source_md = [f"## 个股行情（{stock_symbol}）"]
-    if stock_hourly_k.index[-1] < pd.Timestamp.now().normalize():
-        try:
-            stock_15min_k = await fetch_quotes_ohlc(stock_symbol, "15")
-        except Exception:
-            logger.error("获取实时行情数据失败: %s", stock_symbol)
-        else:
-            source_md.append(realtime_ohlc_to_md(stock_15min_k))
-    source_md.append(historical_ohlc_to_md(stock_hourly_k))
+    stock_15min_k = None
     try:
-        stock_minutely_k = await fetch_quotes_ohlc(symbol=stock_symbol, period="1")
+        stock_15min_k = await fetch_quotes_ohlc(stock_symbol, "15")
     except Exception:
-        logger.error("获取分钟行情数据失败:  %s", stock_symbol)
+        logger.error("获取实时行情数据失败: %s", stock_symbol)
     else:
-        source_md.append(f"## 量化简报")
-        source_md.append(quant_md(stock_minutely_k, stock_15min_k))
+        source_md.append(realtime_ohlc_to_md(stock_15min_k))
+    source_md.append(historical_ohlc_to_md(stock_hourly_k))
+    if stock_15min_k is not None:
+        try:
+            stock_minutely_k = await fetch_quotes_ohlc(symbol=stock_symbol, period="1")
+        except Exception:
+            logger.error("获取分钟行情数据失败:  %s", stock_symbol)
+        else:
+            source_md.append(f"## 量化简报")
+            source_md.append(quant_md(stock_minutely_k, stock_15min_k))
     try:
         index_hourly_k = await fetch_quotes_ohlc(symbol=index_symbol, period="60")
     except Exception:
@@ -197,7 +198,10 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, name: str, asset_type
                 return f"{name} 匹配到多个结果:\n{"\n".join(f"{symbol} {name}" for symbol, name in stocks_info)}"
             name, stock_symbol = stocks_info[0]
             news = await asset_news(name, asset_type, STOCK_NEWS_RESEARCH_PROMPT, turn.usage_counter)
-            result = await analyze_stock(stock_symbol, ref_index_symbol, news, turn.usage_counter)
+            try:
+                result = await analyze_stock(stock_symbol, ref_index_symbol, news, turn.usage_counter)
+            except Exception:
+                result = news
         case "index":
             result = await asset_news(name, asset_type, INDEX_NEWS_RESEARCH_PROMPT, turn.usage_counter)
         case "futures":

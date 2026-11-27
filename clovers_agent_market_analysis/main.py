@@ -8,15 +8,14 @@ from clovers_agent import CloversAgent, Turn, Event, AgentTools
 from clovers.logger import logger
 from clovers_agent.config import CONFIG as AGENT_CONFIG
 from clovers_agent.api import OpenAIAPI
+from .query_symbol import WORKSPACE, query_security_symbol
 from .fetch_quotes import (
     fetch_quotes_ohlc,
     resample_ohlc,
     realtime_ohlc_to_md,
     historical_ohlc_to_md,
-    relative_features_md,
 )
-from .query_symbol import WORKSPACE, query_security_symbol
-
+from .stock_quant import relative_features_md
 from .constants import (
     MARKET_ANALYSIS,
     STOCK_NEWS_RESEARCH_PROMPT,

@@ -455,12 +455,18 @@ def relative_features_md(
 
 if __name__ == "__main__":
     import asyncio
-    from fetch_quotes import fetch_quotes_ohlc
+    from fetch_quotes import fetch_quotes_ohlc, resample_ohlc
 
-    DEFAULT_SYMBOL = "sz000807"
+    STOCK_SYMBOL = "sz000807"
+    INDEX_SYMBOL = "sh000300"
 
-    stock_minutely_k = asyncio.run(fetch_quotes_ohlc(symbol=DEFAULT_SYMBOL, period="1"))
-    stock_15min_k = asyncio.run(fetch_quotes_ohlc(symbol=DEFAULT_SYMBOL, period="15"))
+    stock_minutely_k = asyncio.run(fetch_quotes_ohlc(symbol=STOCK_SYMBOL, period="1"))
+    stock_15min_k = asyncio.run(fetch_quotes_ohlc(symbol=STOCK_SYMBOL, period="15"))
+    stock_hourly_k = asyncio.run(fetch_quotes_ohlc(symbol=STOCK_SYMBOL, period="60"))
+    stock_daily_k = resample_ohlc(stock_hourly_k, "D")
+    index_hourly_k = asyncio.run(fetch_quotes_ohlc(symbol=INDEX_SYMBOL, period="60"))
+    index_daily_k = resample_ohlc(index_hourly_k, "D")
 
-    md = quant_md(stock_minutely_k, stock_15min_k)
-    print(md)
+    print(quant_md(stock_minutely_k, stock_15min_k))
+    print()
+    print(relative_features_md(stock_daily_k, index_daily_k))

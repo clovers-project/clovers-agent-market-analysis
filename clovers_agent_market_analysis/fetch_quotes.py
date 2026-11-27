@@ -1,8 +1,8 @@
 import asyncio
-import pandas as pd
-import akshare as ak
-
 from typing import cast
+
+import akshare as ak
+import pandas as pd
 
 
 def fmt_large_num(val):

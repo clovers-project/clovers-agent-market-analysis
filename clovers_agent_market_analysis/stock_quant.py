@@ -1,19 +1,25 @@
 from collections.abc import Iterable, Sequence
 from itertools import takewhile
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 import numpy as np
 import pandas as pd
 import talib
-from scipy.stats import theilslopes
+from scipy.signal import find_peaks
+from scipy.stats import linregress, theilslopes
 
 type _FloatSeries = pd.Series[float]
 type _HalfSessionKey = pd.Series[pd.Timestamp] | pd.Series[bool]
 
 
-class _TheilSlopesResult(Protocol):
+class _SlopeResult(Protocol):
     @property
     def slope(self) -> float: ...
+
+
+class _LinearRegressionResult(_SlopeResult, Protocol):
+    @property
+    def rvalue(self) -> float: ...
 
 
 PRICE_COLUMNS = ["open", "high", "low", "close"]
@@ -27,6 +33,9 @@ MIN_MINUTE_BASELINE_DAYS = 3
 HIGH_VOLUME_RATIO = 1.5
 LOW_VOLUME_RATIO = 0.5
 PIVOT_MINUTES = 10
+PROFILE_WINDOWS = (5, 20, 60)
+PROFILE_BINS = 20
+PROFILE_PROMINENCE = 0.10
 
 
 def _complete_bars(quotes: pd.DataFrame, period: int) -> pd.DataFrame:
@@ -120,7 +129,7 @@ def _trend_md(daily: pd.DataFrame, minute_close: _FloatSeries) -> str:
         path = close.tail(days + 1)
         slope = np.nan
         if len(path) > days:
-            fit = cast(_TheilSlopesResult, theilslopes(np.log(path.to_numpy(dtype=np.float64))))
+            fit = cast(_SlopeResult, theilslopes(np.log(path.to_numpy(dtype=np.float64))))
             slope = np.expm1(fit.slope)
         slopes.append(_fmt(slope, "+.3%"))
         window = daily.tail(days)
@@ -337,16 +346,79 @@ def _short_md(minutes: pd.DataFrame, dates: pd.DatetimeIndex) -> str:
     )
 
 
+def _volume_profile_window_md(bars: pd.DataFrame, sessions: pd.DatetimeIndex, *, days: int) -> str:
+    if sessions.empty:
+        return "成交量分布不可用（缺少完整交易日）。"
+    coverage = f"统计 {sessions[0]:%Y-%m-%d} 至 {sessions[-1]:%Y-%m-%d} 的 {len(sessions)} 个完整交易日"
+    if len(sessions) < days:
+        coverage += f"（不足 {days} 日）"
+
+    traded = bars.loc[bars["session"].isin(sessions) & bars["volume"].gt(0)]
+    if traded.empty:
+        return f"{coverage}。窗口内没有正成交量，分布不可用。"
+
+    low, high, close, volume, amount = (
+        traded[column].to_numpy(dtype=np.float64) for column in ("low", "high", "close", "volume", "amount")
+    )
+    vwap = amount / volume
+    price = np.where((vwap >= low) & (vwap <= high), vwap, (low + high + close) / 3)
+    cents = np.rint(price * 100).astype(np.int64)
+    first, last = int(cents.min()), int(cents.max())
+    width = (last - first) // PROFILE_BINS + 1
+    volumes = np.bincount((cents - first) // width, weights=volume)
+    shares = volumes / volumes.sum()
+
+    poc = int(shares.argmax())
+    prominence = shares[poc] * PROFILE_PROMINENCE
+    peaks, _ = find_peaks(shares, prominence=prominence)
+    valleys, _ = find_peaks(-shares, prominence=prominence)
+    nodes = dict.fromkeys(peaks.tolist(), "HVN")
+    nodes.update(dict.fromkeys(valleys.tolist(), "LVN"))
+    nodes[poc] = "POC / HVN"
+
+    rows: list[tuple[str, str, str, str]] = []
+    for i, (bin_volume, share) in enumerate(zip(volumes, shares, strict=True)):
+        bottom = first + i * width
+        top = min(bottom + width - 1, last)
+        band = f"{bottom / 100:.2f}" if bottom == top else f"{bottom / 100:.2f} 至 {top / 100:.2f}"
+        rows.append((band, f"{bin_volume:,.0f}", _fmt(share, ".2%"), nodes.get(i, "")))
+
+    return (
+        f"{coverage}。POC 位于 {rows[poc][0]} 元区间，占成交量 {rows[poc][2]}。\n\n"
+        f"{_table(('价格区间（元）', '成交量', '占比', '节点'), rows)}"
+    )
+
+
+def _volume_profile_md(bars: pd.DataFrame, period: int) -> str:
+    sessions = pd.DatetimeIndex(bars["session"].unique())
+    sections = [
+        f"基于 {period} 分钟不复权 K 线估算，各窗口独立分箱。"
+        "每根 K 线的成交量按成交均价归入价格箱，均价越界时用高、低、收三价均值。"
+        f"局部 HVN / LVN 的峰谷突出度门槛为各窗口 POC 成交量的 {PROFILE_PROMINENCE:.0%}。"
+    ]
+    for days in PROFILE_WINDOWS:
+        profile = _volume_profile_window_md(bars, sessions[-days:], days=days)
+        sections.append(f"**近 {days} 个交易日**\n\n{profile}")
+    return "\n\n".join(sections)
+
+
+def volume_profile_md(quotes: pd.DataFrame, *, period: int) -> str:
+    """用不复权行情生成近 5、20、60 个完整交易日的成交量分布。"""
+    return _volume_profile_md(_complete_bars(quotes, period), period)
+
+
 def quant_md(stock_minutely_k: pd.DataFrame, stock_15min_k: pd.DataFrame) -> str:
     """接收同一股票的新浪 1 分钟与 15 分钟行情，返回 Markdown 量化简报。"""
     minutes = _complete_bars(stock_minutely_k, period=1)
-    daily = _daily_features(_complete_bars(stock_15min_k, period=15))
+    bars_15min = _complete_bars(stock_15min_k, period=15)
+    daily = _daily_features(bars_15min)
     minute_close = cast(_FloatSeries, minutes.groupby("session")["close"].last())
     daily_dates = cast(pd.DatetimeIndex, daily.index)
     minute_dates = cast(pd.DatetimeIndex, minute_close.index)
     daily_date = daily_dates[-1].date().isoformat() if len(daily_dates) else "不可用"
     minute_date = minute_dates[-1].date().isoformat() if len(minute_dates) else "不可用"
     md = [f"日线截至 {daily_date} 5 日收益和近 {SHORT_DAYS} 日短线分析截至 {minute_date}"]
+    md.append(f"**成交量分布（Volume Profile）**\n\n{_volume_profile_md(bars_15min, period=15)}")
     md.append(f"**趋势判断**\n\n{_trend_md(daily, minute_close)}")
     md.append(f"**资金与量价**\n\n{_flow_md(daily)}")
     md.append(f"**风险判断**\n\n{_risk_md(daily)}")
@@ -357,7 +429,7 @@ def quant_md(stock_minutely_k: pd.DataFrame, stock_15min_k: pd.DataFrame) -> str
 def relative_features_md(
     stock_daily_k: pd.DataFrame,
     index_daily_k: pd.DataFrame,
-    excess_windows=(5, 20, 60),
+    excess_windows: Sequence[int] = (5, 20, 60),
     rs_window: int = 10,
     corr_window: int = 60,
     capture_window: int = 60,
@@ -378,15 +450,17 @@ def relative_features_md(
     relative_close = paired_closes["stock"] / paired_closes["benchmark"]
 
     def fmt(value: float, spec: str = ".2%") -> str:
-        return format(value, spec) if np.isfinite(value) else "不可用"
+        return _fmt(value, spec)
 
     if not daily_returns.empty and daily_returns.index[-1] != as_of:
         return_as_of_note = f"，日收益截至 {daily_returns.index[-1]:%Y-%m-%d}"
     else:
         return_as_of_note = ""
     report = [
-        f"统计截至 {as_of:%Y-%m-%d}。个股与参考指数按交易日对齐，各窗口按有效观测计"
-        f"（{len(paired_closes)} 个收盘日、{len(daily_returns)} 个日收益样本{return_as_of_note}）。\n",
+        (
+            f"统计截至 {as_of:%Y-%m-%d}。个股与参考指数按交易日对齐，各窗口按有效观测计"
+            f"（{len(paired_closes)} 个收盘日、{len(daily_returns)} 个日收益样本{return_as_of_note}）。\n"
+        ),
     ]
     for window in excess_windows:
         if len(paired_closes) <= window:
@@ -402,20 +476,24 @@ def relative_features_md(
 
     rs_trend = np.nan
     if len(relative_close) >= rs_window >= 2:
-        log_relative_close = np.log(relative_close.tail(rs_window))
-        rs_trend = np.expm1(np.polyfit(np.arange(rs_window), log_relative_close, 1)[0])
+        log_relative_close = np.log(relative_close.tail(rs_window).to_numpy(dtype=np.float64))
+        fit = cast(_SlopeResult, linregress(np.arange(rs_window), log_relative_close))
+        rs_trend = np.expm1(fit.slope)
 
     risk_returns = daily_returns.tail(corr_window)
     beta = correlation = np.nan
     tolerance = 1e-12
     if len(risk_returns) == corr_window >= 2:
-        stock_std = risk_returns["stock"].std()
-        benchmark_std = risk_returns["benchmark"].std()
-        if benchmark_std > tolerance:
-            covariance = risk_returns["stock"].cov(risk_returns["benchmark"])
-            beta = covariance / benchmark_std**2
-            if stock_std > tolerance:
-                correlation = covariance / (stock_std * benchmark_std)
+        stock_returns = risk_returns["stock"]
+        benchmark_returns = risk_returns["benchmark"]
+        if benchmark_returns.std() > tolerance:
+            regression = cast(
+                _LinearRegressionResult,
+                linregress(benchmark_returns.to_numpy(dtype=np.float64), stock_returns.to_numpy(dtype=np.float64)),
+            )
+            beta = regression.slope
+            if stock_returns.std() > tolerance:
+                correlation = regression.rvalue
     report.append(f"- {rs_window} 日相对趋势（每期）{fmt(rs_trend, '.3%')}")
     report.append(f"- {corr_window} 日 Beta {fmt(beta, '.2f')}，相关系数 {fmt(correlation, '.2f')}")
 
@@ -457,7 +535,7 @@ if __name__ == "__main__":
     import asyncio
     from fetch_quotes import fetch_quotes_ohlc, resample_ohlc
 
-    STOCK_SYMBOL = "sz000807"
+    STOCK_SYMBOL = "sh601138"
     INDEX_SYMBOL = "sh000300"
 
     stock_minutely_k = asyncio.run(fetch_quotes_ohlc(symbol=STOCK_SYMBOL, period="1"))

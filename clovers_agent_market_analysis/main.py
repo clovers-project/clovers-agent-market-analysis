@@ -15,7 +15,7 @@ from .fetch_quotes import (
     realtime_ohlc_to_md,
     historical_ohlc_to_md,
 )
-from .stock_quant import relative_features_md
+from .stock_quant import relative_features_md, volume_profile_md
 from .constants import (
     MARKET_ANALYSIS,
     STOCK_NEWS_RESEARCH_PROMPT,
@@ -142,6 +142,7 @@ async def analyze_stock(
         else:
             source_md.append(realtime_ohlc_to_md(stock_realtime_k))
     source_md.append(historical_ohlc_to_md(stock_hourly_k))
+    source_md.append(f"## 成交量分布\n\n{volume_profile_md(stock_hourly_k, period=60)}")
     try:
         index_hourly_k = await fetch_quotes_ohlc(symbol=index_symbol, period="60")
     except Exception:

@@ -1,8 +1,6 @@
 import asyncio
-import numpy as np
 import pandas as pd
 import akshare as ak
-from typing import cast
 from pathlib import Path
 from datetime import datetime
 from collections import OrderedDict

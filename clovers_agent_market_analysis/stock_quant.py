@@ -1,12 +1,13 @@
-from collections.abc import Iterable, Sequence
 from itertools import takewhile
-from typing import TYPE_CHECKING, Protocol, cast
-
 import numpy as np
 import pandas as pd
 import talib
 from scipy.signal import find_peaks
 from scipy.stats import linregress, theilslopes
+
+
+from typing import Protocol, cast
+from collections.abc import Iterable, Sequence
 
 type _FloatSeries = pd.Series[float]
 type _HalfSessionKey = pd.Series[pd.Timestamp] | pd.Series[bool]

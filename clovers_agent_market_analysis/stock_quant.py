@@ -239,7 +239,9 @@ def _pivot_md(minutes: pd.DataFrame) -> str:
     peaks = list[pd.DataFrame]()
     troughs = list[pd.DataFrame]()
     for _, block in minutes.groupby(_half_session_keys(minutes), sort=False):
-        high, low, close = block["high"], block["low"], block["close"]
+        high = cast(_FloatSeries, block["high"])
+        low = cast(_FloatSeries, block["low"])
+        close = cast(_FloatSeries, block["close"])
         high_band, low_band = high.rolling(flank).max(), low.rolling(flank).min()
         left_high, right_high = high_band.shift(), high_band.shift(-flank)
         left_low, right_low = low_band.shift(), low_band.shift(-flank)
@@ -254,18 +256,20 @@ def _pivot_md(minutes: pd.DataFrame) -> str:
         )
         peak = continuous & high.gt(left_high) & high.ge(right_high)
         trough = continuous & low.lt(left_low) & low.le(right_low)
+        higher_low = cast(_FloatSeries, np.maximum(left_low, right_low))
+        lower_high = cast(_FloatSeries, np.minimum(left_high, right_high))
         peaks.append(
             forward.assign(
                 kind="高点",
                 price=high,
-                prominence=high / np.maximum(left_low, right_low) - 1,
+                prominence=high / higher_low - 1,
             ).loc[peak]
         )
         troughs.append(
             forward.assign(
                 kind="低点",
                 price=low,
-                prominence=np.minimum(left_high, right_high) / low - 1,
+                prominence=lower_high / low - 1,
                 rebound=right_high / low - 1,
             ).loc[trough]
         )
@@ -273,16 +277,19 @@ def _pivot_md(minutes: pd.DataFrame) -> str:
     points = pd.concat([pd.concat(side).nlargest(3, "prominence") for side in (peaks, troughs)]).sort_index()
     if points.empty:
         return "本窗口内无已确认拐点。"
+
+    columns = ["kind", "price", "after_return", "rebound", "after_volume_ratio"]
+    point_rows = cast(Iterable[tuple[pd.Timestamp, str, float, float, float, float]], points[columns].itertuples(index=True, name=None))
     rows = (
         (
-            f"{point.Index:%m-%d %H:%M}",
-            point.kind,
-            _fmt(point.price),
-            _fmt(point.after_return, "+.2%"),
-            _fmt(point.rebound, "+.2%") if point.kind == "低点" else "不适用",
-            _fmt(point.after_volume_ratio, suffix=" 倍"),
+            f"{time:%m-%d %H:%M}",
+            kind,
+            _fmt(price),
+            _fmt(after_return, "+.2%"),
+            _fmt(rebound, "+.2%") if kind == "低点" else "不适用",
+            _fmt(after_volume_ratio, suffix=" 倍"),
         )
-        for point in points.itertuples()
+        for time, kind, price, after_return, rebound, after_volume_ratio in point_rows
     )
     return _table(("拐点", "类型", "价格", f"{flank} 分钟后涨跌", f"后 {flank} 分钟最大反弹", f"后 {flank} 分钟量比"), rows)
 
@@ -345,3 +352,115 @@ def quant_md(stock_minutely_k: pd.DataFrame, stock_15min_k: pd.DataFrame) -> str
     md.append(f"**风险判断**\n\n{_risk_md(daily)}")
     md.append(f"**短线行为**\n\n{_short_md(minutes, minute_dates)}")
     return "\n\n".join(md)
+
+
+def relative_features_md(
+    stock_daily_k: pd.DataFrame,
+    index_daily_k: pd.DataFrame,
+    excess_windows=(5, 20, 60),
+    rs_window: int = 10,
+    corr_window: int = 60,
+    capture_window: int = 60,
+) -> str:
+    windows = (*excess_windows, rs_window, corr_window, capture_window)
+    if min(windows) < 1:
+        raise ValueError("统计窗口必须大于 0")
+
+    closes = pd.concat([stock_daily_k["close"].rename("stock"), index_daily_k["close"].rename("benchmark")], axis=1).sort_index()
+    closes = closes.where(closes.gt(0) & np.isfinite(closes))
+    paired_closes = closes.dropna()
+    if paired_closes.empty:
+        return "相对指标不可用（个股与参考指数没有共同有效收盘价）。"
+
+    as_of = paired_closes.index[-1]
+    # 先在完整时间轴上算日收益，避免把停牌或缺失期间的累计涨跌当成单日涨跌。
+    daily_returns = closes.loc[:as_of].pct_change(fill_method=None).replace([np.inf, -np.inf], np.nan).dropna()
+    relative_close = paired_closes["stock"] / paired_closes["benchmark"]
+
+    def fmt(value: float, spec: str = ".2%") -> str:
+        return format(value, spec) if np.isfinite(value) else "不可用"
+
+    if not daily_returns.empty and daily_returns.index[-1] != as_of:
+        return_as_of_note = f"，日收益截至 {daily_returns.index[-1]:%Y-%m-%d}"
+    else:
+        return_as_of_note = ""
+    report = [
+        f"统计截至 {as_of:%Y-%m-%d}。个股与参考指数按交易日对齐，各窗口按有效观测计"
+        f"（{len(paired_closes)} 个收盘日、{len(daily_returns)} 个日收益样本{return_as_of_note}）。\n",
+    ]
+    for window in excess_windows:
+        if len(paired_closes) <= window:
+            report.append(f"- {window} 日收益不可用（样本不足）")
+            continue
+        start = paired_closes.iloc[-window - 1]
+        gross = paired_closes.iloc[-1] / start
+        relative_return = gross["stock"] / gross["benchmark"] - 1
+        report.append(
+            f"- {window} 日收益（起始日 {start.name:%Y-%m-%d}）"
+            f"个股 {fmt(gross['stock'] - 1)}，指数 {fmt(gross['benchmark'] - 1)}，相对 {fmt(relative_return)}"
+        )
+
+    rs_trend = np.nan
+    if len(relative_close) >= rs_window >= 2:
+        log_relative_close = np.log(relative_close.tail(rs_window))
+        rs_trend = np.expm1(np.polyfit(np.arange(rs_window), log_relative_close, 1)[0])
+
+    risk_returns = daily_returns.tail(corr_window)
+    beta = correlation = np.nan
+    tolerance = 1e-12
+    if len(risk_returns) == corr_window >= 2:
+        stock_std = risk_returns["stock"].std()
+        benchmark_std = risk_returns["benchmark"].std()
+        if benchmark_std > tolerance:
+            covariance = risk_returns["stock"].cov(risk_returns["benchmark"])
+            beta = covariance / benchmark_std**2
+            if stock_std > tolerance:
+                correlation = covariance / (stock_std * benchmark_std)
+    report.append(f"- {rs_window} 日相对趋势（每期）{fmt(rs_trend, '.3%')}")
+    report.append(f"- {corr_window} 日 Beta {fmt(beta, '.2f')}，相关系数 {fmt(correlation, '.2f')}")
+
+    drawdown_label = f"- {corr_window} 日最大回撤"
+    if len(paired_closes) > corr_window:
+        risk_closes = paired_closes.tail(corr_window + 1).assign(relative=relative_close)
+        drawdowns = (risk_closes / risk_closes.cummax() - 1).min()
+        report.append(
+            f"{drawdown_label} 个股 {fmt(drawdowns['stock'])}，参考指数 {fmt(drawdowns['benchmark'])}，相对净值 {fmt(drawdowns['relative'])}"
+        )
+    else:
+        report.append(f"{drawdown_label} 不可用")
+
+    capture_returns = daily_returns.tail(capture_window)
+    for label, mask in (("上涨", capture_returns["benchmark"].gt(0)), ("下跌", capture_returns["benchmark"].lt(0))):
+        selected = capture_returns.loc[mask]
+        capture = np.nan
+        if len(capture_returns) == capture_window and not selected.empty:
+            compounded = (1 + selected).prod() - 1
+            if abs(compounded["benchmark"]) > tolerance:
+                capture = compounded["stock"] / compounded["benchmark"]
+        report.append(f"- {capture_window} 日{label}捕获率 {fmt(capture)}（基准{label}日 {len(selected)} 个）")
+
+    excess_returns = daily_returns["stock"] - daily_returns["benchmark"]
+    recent_excess = excess_returns.tail(2 * max(windows))
+    report.append(f"- 近 {len(recent_excess)} 日跑赢比例 {fmt(recent_excess.gt(0).mean())}")
+    past_year_excess = excess_returns.loc[as_of - pd.DateOffset(years=1) :]
+    excess_std = past_year_excess.std()
+    annualization = np.sqrt(252)
+    information_ratio = past_year_excess.mean() / excess_std * annualization if excess_std > tolerance else np.nan
+    report.append(
+        f"- 近一年跟踪误差 {fmt(excess_std * annualization)}，信息比率 {fmt(information_ratio, '.2f')}"
+        f"（{len(past_year_excess)} 个样本，按 252 日年化）"
+    )
+    return "\n".join(report)
+
+
+if __name__ == "__main__":
+    import asyncio
+    from fetch_quotes import fetch_quotes_ohlc
+
+    DEFAULT_SYMBOL = "sz000807"
+
+    stock_minutely_k = asyncio.run(fetch_quotes_ohlc(symbol=DEFAULT_SYMBOL, period="1"))
+    stock_15min_k = asyncio.run(fetch_quotes_ohlc(symbol=DEFAULT_SYMBOL, period="15"))
+
+    md = quant_md(stock_minutely_k, stock_15min_k)
+    print(md)

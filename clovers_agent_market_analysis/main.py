@@ -15,7 +15,7 @@ from .fetch_quotes import (
     realtime_ohlc_to_md,
     historical_ohlc_to_md,
 )
-from .stock_quant import relative_features_md, volume_profile_md
+from .stock_quant import relative_features_md, quant_md
 from .constants import (
     MARKET_ANALYSIS,
     STOCK_NEWS_RESEARCH_PROMPT,
@@ -136,24 +136,33 @@ async def analyze_stock(
     source_md = [f"## 个股行情（{stock_symbol}）"]
     if stock_hourly_k.index[-1] < pd.Timestamp.now().normalize():
         try:
-            stock_realtime_k = await fetch_quotes_ohlc(stock_symbol, "15")
+            stock_15min_k = await fetch_quotes_ohlc(stock_symbol, "15")
         except Exception:
-            logger.error("获取实时行情数据失败: %s %s", index_name, stock_symbol)
+            logger.error("获取实时行情数据失败: %s", stock_symbol)
         else:
-            source_md.append(realtime_ohlc_to_md(stock_realtime_k))
+            source_md.append(realtime_ohlc_to_md(stock_15min_k))
     source_md.append(historical_ohlc_to_md(stock_hourly_k))
-    source_md.append(f"## 成交量分布\n\n{volume_profile_md(stock_hourly_k, period=60)}")
+    try:
+        stock_minutely_k = await fetch_quotes_ohlc(symbol=stock_symbol, period="1")
+    except Exception:
+        logger.error("获取分钟行情数据失败:  %s", stock_symbol)
+    else:
+        source_md.append(f"## 量化简报")
+        source_md.append(quant_md(stock_minutely_k, stock_15min_k))
     try:
         index_hourly_k = await fetch_quotes_ohlc(symbol=index_symbol, period="60")
     except Exception:
         logger.error("获取指数行情数据失败: %s %s", index_name, index_symbol)
     else:
         index_daily_k = resample_ohlc(index_hourly_k, "D")
-        source_md.append(f"## 相对参考指数表现（{index_name} {index_symbol}）")
+        source_md.append(f"## 相对参考指数表现（{index_name}）")
         source_md.append(relative_features_md(stock_daily_k, index_daily_k))
     if news:
         source_md.append(news[0])
     source_md = "\n\n".join(source_md)
+    with contextlib.suppress(Exception):
+        source_md_file = WORKSPACE / f"{stock_symbol}_source.md"
+        source_md_file.write_text(source_md, encoding="utf-8")
     payload = ANALYSE_API.build_payload(STOCK_ANALYSIS_PROMPT)
     payload["messages"].append({"role": "user", "content": source_md})
     message = await ANALYSE_API.call_api(payload, usage_counter)
@@ -225,7 +234,7 @@ async def _(agent: CloversAgent, turn: Turn, event: Event, stocks: list[str], re
         index_symbol = "sh000300"
     else:
         index_name, index_symbol = index_info[0]
-    report = [f"## 参考指数：{index_name} {index_symbol}"]
+    report = [f"## 参考指数：{index_name}"]
     index_hourly_k = await fetch_quotes_ohlc(symbol=index_symbol, period="60")
     index_daily_k = resample_ohlc(index_hourly_k, "D")
     for stock in stocks:

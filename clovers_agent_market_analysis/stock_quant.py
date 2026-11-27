@@ -402,11 +402,6 @@ def _volume_profile_md(bars: pd.DataFrame, period: int) -> str:
     return "\n\n".join(sections)
 
 
-def volume_profile_md(quotes: pd.DataFrame, *, period: int) -> str:
-    """用不复权行情生成近 5、20、60 个完整交易日的成交量分布。"""
-    return _volume_profile_md(_complete_bars(quotes, period), period)
-
-
 def quant_md(stock_minutely_k: pd.DataFrame, stock_15min_k: pd.DataFrame) -> str:
     """接收同一股票的新浪 1 分钟与 15 分钟行情，返回 Markdown 量化简报。"""
     minutes = _complete_bars(stock_minutely_k, period=1)
@@ -418,7 +413,7 @@ def quant_md(stock_minutely_k: pd.DataFrame, stock_15min_k: pd.DataFrame) -> str
     daily_date = daily_dates[-1].date().isoformat() if len(daily_dates) else "不可用"
     minute_date = minute_dates[-1].date().isoformat() if len(minute_dates) else "不可用"
     md = [f"日线截至 {daily_date} 5 日收益和近 {SHORT_DAYS} 日短线分析截至 {minute_date}"]
-    md.append(f"**成交量分布（Volume Profile）**\n\n{_volume_profile_md(bars_15min, period=15)}")
+    md.append(f"**成交量分布**\n\n{_volume_profile_md(bars_15min, period=15)}")
     md.append(f"**趋势判断**\n\n{_trend_md(daily, minute_close)}")
     md.append(f"**资金与量价**\n\n{_flow_md(daily)}")
     md.append(f"**风险判断**\n\n{_risk_md(daily)}")

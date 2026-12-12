@@ -1,5 +1,5 @@
 MARKET_ANALYSIS = "market_analysis"
-
+HTTPX_TIMEOUT = 360
 STOCK_NEWS_RESEARCH_PROMPT = """\
 你是一位资深的证券基本面分析师，请你针对用户提供的股票名称，利用联网工具获取该股票和其行业的相关新闻，并撰写一份专业基本面分析
 

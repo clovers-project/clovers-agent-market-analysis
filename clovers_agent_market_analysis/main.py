@@ -17,6 +17,7 @@ from .fetch_quotes import (
 from .stock_quant import relative_features_md, quant_md
 from .constants import (
     MARKET_ANALYSIS,
+    HTTPX_TIMEOUT,
     STOCK_NEWS_RESEARCH_PROMPT,
     INDEX_NEWS_RESEARCH_PROMPT,
     FUTURES_NEWS_RESEARCH_PROMPT,
@@ -108,7 +109,7 @@ async def asset_news(
         {"type": "deepseek_web_search", "name": "deepseek_web_search"},
         {"type": "deepseek_read_url", "name": "deepseek_read_url"},
     ]
-    message = await DEEPSEEK_API.call_api(payload, usage_counter)
+    message = await DEEPSEEK_API.call_api(payload, usage_counter, timeout=HTTPX_TIMEOUT)
     news = message["content"]
     news_md.write_text(news, encoding="utf-8")
     return news, news_md
@@ -165,7 +166,7 @@ async def analyze_stock(
         source_md_file.write_text(source_md, encoding="utf-8")
     payload = ANALYSE_API.build_payload(STOCK_ANALYSIS_PROMPT)
     payload["messages"].append({"role": "user", "content": source_md})
-    message = await ANALYSE_API.call_api(payload, usage_counter)
+    message = await ANALYSE_API.call_api(payload, usage_counter, timeout=HTTPX_TIMEOUT)
     analyze_md = message["content"]
     analyze_md_file = WORKSPACE / f"{stock_symbol}.md"
     analyze_md_file.write_text(analyze_md, encoding="utf-8")
